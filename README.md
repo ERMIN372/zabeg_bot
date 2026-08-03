@@ -195,3 +195,31 @@ docker compose up -d bot scheduler
 **`TelegramUnauthorizedError` / 401** — токен отозван, выпустите новый в
 @BotFather. **`Conflict: terminated by other getUpdates`** — запущен второй
 экземпляр бота с тем же токеном, оба тянут polling; погасите лишний.
+
+### Если у сервера пропала сеть
+
+Один раз простой длился неделю по такой причине: на VPS протухла аренда DHCP,
+systemd-networkd снял с `eth0` IPv4-адрес вместе с маршрутом по умолчанию и
+обратно не поднял. Остался только IPv6, по которому Telegram недоступен.
+Признаки: `ping 8.8.8.8` отвечает `Network is unreachable`, не резолвится даже
+`github.com`, а в `ip route` одни docker-сети без строки `default via`.
+
+Проверка и лечение (из консоли хостера — по SSH в такой сервер не зайти):
+
+```bash
+ip -br a                 # есть ли у eth0 IPv4-адрес
+ip route                 # есть ли default via
+netplan apply            # вернуть адрес и маршрут
+journalctl -u systemd-networkd --no-pager | tail -40   # искать "DHCP lease lost"
+```
+
+Чтобы не повторялось, поставьте сторож маршрута в cron:
+
+```bash
+chmod +x scripts/net-watchdog.sh
+crontab -e
+# * * * * * /root/zabeg_bot/scripts/net-watchdog.sh
+```
+
+Раз в минуту он проверяет маршрут по умолчанию и поднимает сеть, если та
+отвалилась. Что он делал — `journalctl -t net-watchdog`.
