@@ -3,7 +3,7 @@ import asyncio
 import logging
 
 from aiogram import Dispatcher
-from aiogram.types import BotCommand
+from aiogram.types import BotCommand, ErrorEvent
 
 from bot.factory import make_bot
 from bot.handlers import events, my_registrations, photos, profile, start, support
@@ -21,6 +21,24 @@ COMMANDS = [
     BotCommand(command="registrations", description="Мои записи"),
     BotCommand(command="support", description="Связь с поддержкой"),
 ]
+
+
+async def on_error(event: ErrorEvent) -> bool:
+    """Любая необработанная ошибка хендлера.
+
+    Без этого aiogram глушит исключение в лог на уровне модуля, а пользователь
+    видит только тишину: бот «принял» /start и ничего не ответил. Пишем полный
+    traceback и честно говорим человеку, что сломалось не у него.
+    """
+    log.exception("Ошибка обработки апдейта", exc_info=event.exception)
+    update = event.update
+    target = update.message or (update.callback_query.message if update.callback_query else None)
+    if target is not None:
+        try:
+            await target.answer("Что-то пошло не так. Попробуйте ещё раз через минуту.")
+        except Exception:
+            log.exception("Не удалось отправить сообщение об ошибке")
+    return True
 
 
 async def main() -> None:
@@ -53,7 +71,10 @@ async def main() -> None:
         profile.router,
         support.router,
     )
+    dp.errors.register(on_error)
 
+    me = await bot.get_me()
+    log.info("Подключились к Telegram как @%s (id=%s)", me.username, me.id)
     await bot.set_my_commands(COMMANDS)
     log.info("Бот запущен (polling)")
     try:

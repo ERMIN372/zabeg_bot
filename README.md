@@ -55,6 +55,7 @@ python -m scheduler.main      # терминал 2 — планировщик
 | Переменная | Назначение |
 |---|---|
 | `BOT_TOKEN` | токен бота от @BotFather (обязательно) |
+| `TELEGRAM_PROXY` | прокси до api.telegram.org, если прямой доступ закрыт: `socks5://host:1080` или `http://host:3128`. Пусто — идём напрямую |
 | `DATABASE_URL` | `sqlite+aiosqlite:///./zabeg.db` или `postgresql+asyncpg://user:pass@host/db` |
 | `ADMIN_IDS` | Telegram user_id админов через запятую — доступ к `/admin` |
 | `SUPPORT_CHAT_ID` | ID группы, куда пересылаются вопросы поддержки |
@@ -162,3 +163,63 @@ pytest
 alembic upgrade head                        # применить
 alembic revision --autogenerate -m "..."    # создать новую после правки моделей
 ```
+
+## Бот не отвечает
+
+Сначала смотрим логи — они сразу называют причину:
+
+```bash
+docker compose ps                      # контейнер bot вообще Up?
+docker compose logs --tail=100 bot
+```
+
+**`TelegramNetworkError: Cannot connect to host api.telegram.org:443`** —
+самый частый случай. Бот жив и продолжает опрашивать Telegram, но соединение
+не открывается: токен и БД тут ни при чём, режут сеть. Диагностика:
+
+```bash
+python scripts/check_telegram.py                        # с хоста
+docker compose exec bot python scripts/check_telegram.py  # изнутри контейнера
+```
+
+Скрипт проверяет DNS, TCP до каждого адреса Telegram и полный HTTPS-запрос,
+после чего печатает вывод. Разные результаты на хосте и в контейнере — проблема
+в docker-сети; одинаковые отказы — блокировка выше, у хостера или провайдера.
+Во втором случае поднимите прокси и пропишите его в `.env`:
+
+```bash
+TELEGRAM_PROXY=socks5://user:pass@proxy-host:1080
+docker compose up -d bot scheduler
+```
+
+**`TelegramUnauthorizedError` / 401** — токен отозван, выпустите новый в
+@BotFather. **`Conflict: terminated by other getUpdates`** — запущен второй
+экземпляр бота с тем же токеном, оба тянут polling; погасите лишний.
+
+### Если у сервера пропала сеть
+
+Один раз простой длился неделю по такой причине: на VPS протухла аренда DHCP,
+systemd-networkd снял с `eth0` IPv4-адрес вместе с маршрутом по умолчанию и
+обратно не поднял. Остался только IPv6, по которому Telegram недоступен.
+Признаки: `ping 8.8.8.8` отвечает `Network is unreachable`, не резолвится даже
+`github.com`, а в `ip route` одни docker-сети без строки `default via`.
+
+Проверка и лечение (из консоли хостера — по SSH в такой сервер не зайти):
+
+```bash
+ip -br a                 # есть ли у eth0 IPv4-адрес
+ip route                 # есть ли default via
+netplan apply            # вернуть адрес и маршрут
+journalctl -u systemd-networkd --no-pager | tail -40   # искать "DHCP lease lost"
+```
+
+Чтобы не повторялось, поставьте сторож маршрута в cron:
+
+```bash
+chmod +x scripts/net-watchdog.sh
+crontab -e
+# * * * * * /root/zabeg_bot/scripts/net-watchdog.sh
+```
+
+Раз в минуту он проверяет маршрут по умолчанию и поднимает сеть, если та
+отвалилась. Что он делал — `journalctl -t net-watchdog`.

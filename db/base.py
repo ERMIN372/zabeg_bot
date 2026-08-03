@@ -13,7 +13,18 @@ class Base(DeclarativeBase):
 
 
 def make_engine(database_url: str) -> AsyncEngine:
-    engine = create_async_engine(database_url)
+    if database_url.startswith("sqlite"):
+        engine = create_async_engine(database_url)
+    else:
+        # Бот живёт неделями, а соединения к postgres умирают молча: рестарт
+        # контейнера БД, таймаут в docker-сети, idle-разрыв. Без pre_ping пул
+        # раздаёт дохлые соединения — каждый апдейт падает, бот при этом жив
+        # и продолжает polling, поэтому снаружи выглядит как «не отвечает».
+        engine = create_async_engine(
+            database_url,
+            pool_pre_ping=True,   # проверять соединение перед выдачей из пула
+            pool_recycle=1800,    # пересоздавать раз в 30 минут
+        )
     if database_url.startswith("sqlite"):
         # WAL позволяет боту и планировщику писать в один файл без ошибок
         # "database is locked"; busy_timeout ждёт вместо мгновенной ошибки.
