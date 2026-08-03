@@ -55,6 +55,7 @@ python -m scheduler.main      # терминал 2 — планировщик
 | Переменная | Назначение |
 |---|---|
 | `BOT_TOKEN` | токен бота от @BotFather (обязательно) |
+| `TELEGRAM_PROXY` | прокси до api.telegram.org, если прямой доступ закрыт: `socks5://host:1080` или `http://host:3128`. Пусто — идём напрямую |
 | `DATABASE_URL` | `sqlite+aiosqlite:///./zabeg.db` или `postgresql+asyncpg://user:pass@host/db` |
 | `ADMIN_IDS` | Telegram user_id админов через запятую — доступ к `/admin` |
 | `SUPPORT_CHAT_ID` | ID группы, куда пересылаются вопросы поддержки |
@@ -162,3 +163,35 @@ pytest
 alembic upgrade head                        # применить
 alembic revision --autogenerate -m "..."    # создать новую после правки моделей
 ```
+
+## Бот не отвечает
+
+Сначала смотрим логи — они сразу называют причину:
+
+```bash
+docker compose ps                      # контейнер bot вообще Up?
+docker compose logs --tail=100 bot
+```
+
+**`TelegramNetworkError: Cannot connect to host api.telegram.org:443`** —
+самый частый случай. Бот жив и продолжает опрашивать Telegram, но соединение
+не открывается: токен и БД тут ни при чём, режут сеть. Диагностика:
+
+```bash
+python scripts/check_telegram.py                        # с хоста
+docker compose exec bot python scripts/check_telegram.py  # изнутри контейнера
+```
+
+Скрипт проверяет DNS, TCP до каждого адреса Telegram и полный HTTPS-запрос,
+после чего печатает вывод. Разные результаты на хосте и в контейнере — проблема
+в docker-сети; одинаковые отказы — блокировка выше, у хостера или провайдера.
+Во втором случае поднимите прокси и пропишите его в `.env`:
+
+```bash
+TELEGRAM_PROXY=socks5://user:pass@proxy-host:1080
+docker compose up -d bot scheduler
+```
+
+**`TelegramUnauthorizedError` / 401** — токен отозван, выпустите новый в
+@BotFather. **`Conflict: terminated by other getUpdates`** — запущен второй
+экземпляр бота с тем же токеном, оба тянут polling; погасите лишний.
